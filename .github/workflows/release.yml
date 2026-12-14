@@ -43,9 +43,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux binaries link the runner's glibc, so they need at least the
+          # glibc of the runner they were built on. ubuntu-latest moved to
+          # 26.04 (glibc 2.43) and v1.6.1–v1.6.2 stopped starting on Ubuntu
+          # 24.04 and older. Pin both to 24.04 (glibc 2.39).
           - os: linux
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - os: linux
             arch: arm64
             runner: ubuntu-24.04-arm
@@ -87,7 +91,7 @@ jobs:
           path: |
             /usr/local/lib/libaom.a
             /usr/local/include/aom
-          key: libaom-3.15.3-linux-${{ matrix.arch }}-v2-${{ hashFiles('scripts/setup-deps.sh') }}
+          key: libaom-3.15.3-linux-${{ matrix.runner }}-v3-${{ hashFiles('scripts/setup-deps.sh') }}
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -105,6 +109,18 @@ jobs:
           VERSION=${{ steps.version.outputs.VERSION }}
           LDFLAGS="-X main.version=${VERSION}"
           CGO_ENABLED=1 go build -ldflags "${LDFLAGS}" -o loadshow ./cmd/loadshow
+
+      - name: Check the glibc the Linux binary needs
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu 24.04 ships glibc 2.39. A newer requirement means the binary
+          # was built on a newer runner (or against a library cached from one).
+          need=$(objdump -T loadshow | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+          echo "requires glibc $need"
+          if [ "$(printf '%s\n2.39\n' "$need" | sort -V | tail -1)" != "2.39" ]; then
+            echo "::error::the Linux binary requires glibc $need; Ubuntu 24.04 has 2.39"
+            exit 1
+          fi
 
       # ===========================================
       # macOS Build
