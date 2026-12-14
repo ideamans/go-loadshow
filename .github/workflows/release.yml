@@ -7,6 +7,7 @@ on:
     branches:
       - build
       - release-windows
+      - fix-linux-glibc
 
 permissions:
   contents: write
