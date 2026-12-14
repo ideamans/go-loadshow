@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,6 +16,41 @@ import (
 
 	"github.com/ideamans/go-loadshow/pkg/ports"
 )
+
+// frameTimer turns frames with timestamps into the constant frame rate ffmpeg reads
+// from a raw pipe. Each frame is held until the next one's timestamp, the way the
+// native encoders (VideoToolbox, Media Foundation) show it. Writing every frame once
+// instead plays a load that took 10 seconds in about 3 at 30 fps.
+type frameTimer struct {
+	fps     float64
+	written int
+	last    []byte
+}
+
+// push queues a frame and writes the previous one as many times as it lasts.
+func (t *frameTimer) push(w io.Writer, pix []byte, timestampMs int) error {
+	if t.last != nil {
+		target := int(math.Round(float64(timestampMs) * t.fps / 1000))
+		for ; t.written < target; t.written++ {
+			if _, err := w.Write(t.last); err != nil {
+				return err
+			}
+		}
+	}
+	t.last = pix
+	return nil
+}
+
+// finish writes the last frame once.
+func (t *frameTimer) finish(w io.Writer) error {
+	if t.last == nil {
+		return nil
+	}
+	_, err := w.Write(t.last)
+	t.written++
+	t.last = nil
+	return err
+}
 
 // IsFFmpegAvailable checks if ffmpeg is available on the system.
 func IsFFmpegAvailable() bool {
@@ -100,6 +136,7 @@ type FFmpegEncoder struct {
 	tempPath   string
 	frameCount int
 	closed     bool
+	timer      frameTimer
 }
 
 // NewFFmpegEncoder creates a new FFmpeg-based H.264 encoder.
@@ -122,6 +159,7 @@ func (e *FFmpegEncoder) Begin(width, height int, fps float64, opts ports.Encoder
 	e.width = width
 	e.height = height
 	e.fps = fps
+	e.timer = frameTimer{fps: fps}
 	e.opts = opts
 	e.frameCount = 0
 	e.closed = false
@@ -205,8 +243,8 @@ func (e *FFmpegEncoder) EncodeFrame(img image.Image, timestampMs int) error {
 	rgba := image.NewRGBA(image.Rect(0, 0, e.width, e.height))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
 
-	// Write raw RGBA data to ffmpeg stdin
-	_, err := e.stdin.Write(rgba.Pix)
+	// Write raw RGBA data to ffmpeg stdin, held for its duration
+	err := e.timer.push(e.stdin, rgba.Pix, timestampMs)
 	if err != nil {
 		return fmt.Errorf("failed to write frame: %w", err)
 	}
@@ -224,7 +262,13 @@ func (e *FFmpegEncoder) End() ([]byte, error) {
 		return nil, ErrNotInitialized
 	}
 
-	// Close stdin to signal end of input
+	// Write the held last frame, then close stdin to signal end of input
+	if err := e.timer.finish(e.stdin); err != nil {
+		e.stdin.Close()
+		e.stdin = nil
+		e.closed = true
+		return nil, fmt.Errorf("failed to write frame: %w", err)
+	}
 	e.stdin.Close()
 	e.stdin = nil
 	e.closed = true

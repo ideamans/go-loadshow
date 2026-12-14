@@ -31,6 +31,7 @@ type ffmpegEncoder struct {
 	tempPath   string
 	frameCount int
 	closed     bool
+	timer      frameTimer
 }
 
 func newPlatformEncoder() platformEncoder {
@@ -105,6 +106,7 @@ func (e *ffmpegEncoder) init(width, height int, fps float64, opts ports.EncoderO
 	e.width = width
 	e.height = height
 	e.fps = fps
+	e.timer = frameTimer{fps: fps}
 	e.opts = opts
 	e.frameCount = 0
 	e.closed = false
@@ -187,8 +189,8 @@ func (e *ffmpegEncoder) encodeFrame(img image.Image, timestampMs int) ([]encoded
 	rgba := image.NewRGBA(image.Rect(0, 0, e.width, e.height))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
 
-	// Write raw RGBA data to ffmpeg stdin
-	_, err := e.stdin.Write(rgba.Pix)
+	// Write raw RGBA data to ffmpeg stdin, held for its duration
+	err := e.timer.push(e.stdin, rgba.Pix, timestampMs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to write frame: %w", err)
 	}
@@ -205,7 +207,13 @@ func (e *ffmpegEncoder) flush() ([]encodedFrame, error) {
 		return nil, nil
 	}
 
-	// Close stdin to signal end of input
+	// Write the held last frame, then close stdin to signal end of input
+	if err := e.timer.finish(e.stdin); err != nil {
+		e.stdin.Close()
+		e.stdin = nil
+		e.closed = true
+		return nil, fmt.Errorf("failed to write frame: %w", err)
+	}
 	e.stdin.Close()
 	e.stdin = nil
 	e.closed = true
