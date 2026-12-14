@@ -484,7 +484,7 @@ func runRecord(c *cli.Context) error {
 	fs := osfilesystem.New()
 	renderer := ggrenderer.New()
 	browser := chromebrowser.New()
-	htmlCapturer := capturehtml.New()
+	htmlCapturer := capturehtml.NewWithChromePath(c.String("chrome-path"))
 
 	// Select encoder based on --codec option using smart encoder
 	requestedCodec := c.String("codec")

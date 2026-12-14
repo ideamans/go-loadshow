@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
 
 	"github.com/chromedp/chromedp"
 
@@ -15,11 +16,29 @@ import (
 )
 
 // Capturer captures HTML as images using a headless browser.
-type Capturer struct{}
+type Capturer struct {
+	chromePath string
+}
 
-// New creates a new HTML capturer.
+// New creates a new HTML capturer that uses CHROME_PATH or chromedp's default lookup.
 func New() *Capturer {
 	return &Capturer{}
+}
+
+// NewWithChromePath creates a capturer that launches the given Chrome executable.
+// The banner is rendered by a separate browser from the recording one, so it must
+// honour --chrome-path too: where only the explicit Chrome can start (e.g. the system
+// Chrome is blocked by AppArmor), the banner stage otherwise fails after recording.
+func NewWithChromePath(chromePath string) *Capturer {
+	return &Capturer{chromePath: chromePath}
+}
+
+// execPath returns the explicit path, then CHROME_PATH. Empty means chromedp's default lookup.
+func (c *Capturer) execPath() string {
+	if c.chromePath != "" {
+		return c.chromePath
+	}
+	return os.Getenv("CHROME_PATH")
 }
 
 // Ensure Capturer implements ports.HTMLCapturer
@@ -54,6 +73,9 @@ func (c *Capturer) captureWithOptions(ctx context.Context, html string, elementO
 		chromedp.Flag("disable-seccomp-filter-sandbox", true),
 		chromedp.Flag("no-zygote", true),
 	)
+	if p := c.execPath(); p != "" {
+		chromedpOpts = append(chromedpOpts, chromedp.ExecPath(p))
+	}
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, chromedpOpts...)
 	defer allocCancel()
@@ -102,6 +124,9 @@ func (c *Capturer) CaptureHTMLWithViewport(ctx context.Context, html string, wid
 		chromedp.Flag("disable-seccomp-filter-sandbox", true),
 		chromedp.Flag("no-zygote", true),
 	)
+	if p := c.execPath(); p != "" {
+		chromedpOpts = append(chromedpOpts, chromedp.ExecPath(p))
+	}
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx, chromedpOpts...)
 	defer allocCancel()
